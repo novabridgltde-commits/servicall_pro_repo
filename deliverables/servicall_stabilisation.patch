@@ -1,0 +1,205 @@
+diff -ruN '--exclude=node_modules' '--exclude=dist' '--exclude=logs' '--exclude=.env' '--exclude=uploads' '--exclude=deliverables' '--exclude=.tsbuildinfo' '--exclude=package-lock.json' '--exclude=*.log' /home/ubuntu/servicall_original_ref_1777631342/scripts/provision-local-prod.mjs /home/ubuntu/servicall_audit/scripts/provision-local-prod.mjs
+--- /home/ubuntu/servicall_original_ref_1777631342/scripts/provision-local-prod.mjs	1969-12-31 19:00:00.000000000 -0500
++++ /home/ubuntu/servicall_audit/scripts/provision-local-prod.mjs	2026-05-01 04:54:05.429546416 -0400
+@@ -0,0 +1,48 @@
++import fs from 'node:fs';
++import { spawnSync } from 'node:child_process';
++
++const envPath = new URL('../.env', import.meta.url);
++const raw = fs.readFileSync(envPath, 'utf8');
++const env = {};
++for (const line of raw.split(/\r?\n/)) {
++  const trimmed = line.trim();
++  if (!trimmed || trimmed.startsWith('#') || !trimmed.includes('=')) continue;
++  const index = trimmed.indexOf('=');
++  env[trimmed.slice(0, index)] = trimmed.slice(index + 1);
++}
++
++if (!env.DATABASE_URL) throw new Error('DATABASE_URL absent de .env');
++if (!env.REDIS_URL) throw new Error('REDIS_URL absent de .env');
++
++const url = new URL(env.DATABASE_URL);
++const dbUser = decodeURIComponent(url.username);
++const dbPass = decodeURIComponent(url.password);
++const dbName = url.pathname.replace(/^\//, '') || 'servicall';
++
++if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(dbUser)) throw new Error(`Utilisateur PostgreSQL invalide: ${dbUser}`);
++if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(dbName)) throw new Error(`Base PostgreSQL invalide: ${dbName}`);
++
++function run(command, args, options = {}) {
++  const result = spawnSync(command, args, { stdio: 'inherit', shell: false, ...options });
++  if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} a échoué avec le code ${result.status}`);
++}
++
++function runCapture(command, args, options = {}) {
++  const result = spawnSync(command, args, { encoding: 'utf8', shell: false, ...options });
++  if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} a échoué: ${result.stderr || result.stdout}`);
++  return result.stdout;
++}
++
++const escapedPass = dbPass.replace(/'/g, "''");
++run('sudo', ['-u', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-c', `DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${dbUser}') THEN CREATE ROLE ${dbUser} LOGIN PASSWORD '${escapedPass}'; ELSE ALTER ROLE ${dbUser} WITH LOGIN PASSWORD '${escapedPass}'; END IF; END $$;`]);
++
++const exists = runCapture('sudo', ['-u', 'postgres', 'psql', '-tAc', `SELECT 1 FROM pg_database WHERE datname='${dbName}'`]).trim();
++if (exists !== '1') {
++  run('sudo', ['-u', 'postgres', 'createdb', '-O', dbUser, dbName]);
++}
++
++run('sudo', ['-u', 'postgres', 'psql', '-d', dbName, '-v', 'ON_ERROR_STOP=1', '-c', `GRANT ALL PRIVILEGES ON DATABASE ${dbName} TO ${dbUser}; GRANT ALL ON SCHEMA public TO ${dbUser}; ALTER SCHEMA public OWNER TO ${dbUser};`]);
++run('psql', [env.DATABASE_URL, '-c', 'select current_database(), current_user;']);
++run('redis-cli', ['-u', env.REDIS_URL, 'ping']);
++
++console.log(`Provisionnement local validé pour PostgreSQL user=${dbUser}, db=${dbName} et Redis=${new URL(env.REDIS_URL).host}.`);
+diff -ruN '--exclude=node_modules' '--exclude=dist' '--exclude=logs' '--exclude=.env' '--exclude=uploads' '--exclude=deliverables' '--exclude=.tsbuildinfo' '--exclude=package-lock.json' '--exclude=*.log' /home/ubuntu/servicall_original_ref_1777631342/server/db.ts /home/ubuntu/servicall_audit/server/db.ts
+--- /home/ubuntu/servicall_original_ref_1777631342/server/db.ts	2026-04-30 07:28:53.000000000 -0400
++++ /home/ubuntu/servicall_audit/server/db.ts	2026-05-01 05:22:28.600017384 -0400
+@@ -54,6 +54,74 @@
+ };
+ 
+ /**
++ * Alias de compatibilité pour les services historiques qui attendent un accès DB asynchrone.
++ */
++export async function getDb(): Promise<DrizzleDB> {
++  return getDbInstance();
++}
++
++/**
++ * Résolution tenant Stripe via le compte connecté stocké dans tenants.settings.
++ */
++export async function getTenantIdByStripeAccountId(stripeAccountId: string): Promise<number | null> {
++  const database = getDbInstance();
++  const result = await database
++    .select({ id: schema.tenants.id })
++    .from(schema.tenants)
++    .where(sql`${schema.tenants.settings}->>'stripeAccountId' = ${stripeAccountId}`)
++    .limit(1);
++  return result[0]?.id ?? null;
++}
++
++/**
++ * Résolution tenant Stripe via le customer stocké dans tenants.settings par BillingService.
++ */
++export async function getTenantIdByStripeCustomerId(stripeCustomerId: string): Promise<number | null> {
++  const database = getDbInstance();
++  const result = await database
++    .select({ id: schema.tenants.id })
++    .from(schema.tenants)
++    .where(sql`${schema.tenants.settings}->>'stripeCustomerId' = ${stripeCustomerId}`)
++    .limit(1);
++  return result[0]?.id ?? null;
++}
++
++/**
++ * Résolution tenant Stripe via l'abonnement local.
++ */
++export async function getTenantIdByStripeSubscriptionId(stripeSubscriptionId: string): Promise<number | null> {
++  const database = getDbInstance();
++  const result = await database
++    .select({ tenantId: schema.subscriptions.tenantId })
++    .from(schema.subscriptions)
++    .where(eq(schema.subscriptions.stripeSubId, stripeSubscriptionId))
++    .limit(1);
++  return result[0]?.tenantId ?? null;
++}
++
++/**
++ * Persistance idempotente d'un événement Stripe entrant.
++ */
++export async function createStripeEvent(data: schema.InsertStripeEvent): Promise<schema.StripeEvent> {
++  const database = getDbInstance();
++  const result = await database
++    .insert(schema.stripeEvents)
++    .values(data)
++    .onConflictDoUpdate({
++      target: schema.stripeEvents.stripeEventId,
++      set: {
++        type: data.type,
++        payload: data.payload,
++        status: data.status ?? "pending",
++        tenantId: data.tenantId ?? null,
++        updatedAt: new Date(),
++      },
++    })
++    .returning();
++  return result[0];
++}
++
++/**
+  * ORCHESTRATEUR RLS — Point d'entrée canonique pour toute opération métier
+  * ─────────────────────────────────────────────────────────────────────────────
+  * Impose SET LOCAL app.tenant_id et app.user_id dans une transaction.
+diff -ruN '--exclude=node_modules' '--exclude=dist' '--exclude=logs' '--exclude=.env' '--exclude=uploads' '--exclude=deliverables' '--exclude=.tsbuildinfo' '--exclude=package-lock.json' '--exclude=*.log' /home/ubuntu/servicall_original_ref_1777631342/server/index.ts /home/ubuntu/servicall_audit/server/index.ts
+--- /home/ubuntu/servicall_original_ref_1777631342/server/index.ts	2026-04-30 16:42:11.000000000 -0400
++++ /home/ubuntu/servicall_audit/server/index.ts	2026-05-01 06:10:02.219652619 -0400
+@@ -286,10 +286,13 @@
+     })
+   );
+ 
+-  // Healthcheck
+-  app.get("/healthz", (_req, res) => {
++  // Healthcheck — aliases standards pour load balancers, orchestrateurs et probes externes
++  const healthcheckHandler = (_req: express.Request, res: express.Response) => {
+     res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+-  });
++  };
++  app.get("/healthz", healthcheckHandler);
++  app.get("/health", healthcheckHandler);
++  app.get("/api/health", healthcheckHandler);
+ 
+   // Frontend Static Files
+   if (ENV.nodeEnv === "production") {
+diff -ruN '--exclude=node_modules' '--exclude=dist' '--exclude=logs' '--exclude=.env' '--exclude=uploads' '--exclude=deliverables' '--exclude=.tsbuildinfo' '--exclude=package-lock.json' '--exclude=*.log' /home/ubuntu/servicall_original_ref_1777631342/server/services/leadExtractionService.ts /home/ubuntu/servicall_audit/server/services/leadExtractionService.ts
+--- /home/ubuntu/servicall_original_ref_1777631342/server/services/leadExtractionService.ts	2026-04-30 16:27:57.000000000 -0400
++++ /home/ubuntu/servicall_audit/server/services/leadExtractionService.ts	2026-05-01 05:30:58.022175407 -0400
+@@ -520,8 +520,7 @@
+         phone: biz.phone,
+         email: biz.email,
+         source: dedupHash,  // Hash de déduplication
+-        notes: `extraction:${biz._source}`,  // Source réelle dans notes
+-        notes: `📍 ${biz.address}, ${biz.city}\n🏷️ ${biz.category || ""}\n${biz.description || ""}`,
++        notes: `extraction:${biz._source}\n📍 ${biz.address}, ${biz.city}\n🏷️ ${biz.category || ""}\n${biz.description || ""}`,
+         status: "new",
+         metadata: { ...biz, extractionId }
+       });
+diff -ruN '--exclude=node_modules' '--exclude=dist' '--exclude=logs' '--exclude=.env' '--exclude=uploads' '--exclude=deliverables' '--exclude=.tsbuildinfo' '--exclude=package-lock.json' '--exclude=*.log' /home/ubuntu/servicall_original_ref_1777631342/server/services/twilioService.ts /home/ubuntu/servicall_audit/server/services/twilioService.ts
+--- /home/ubuntu/servicall_original_ref_1777631342/server/services/twilioService.ts	2026-04-30 16:27:57.000000000 -0400
++++ /home/ubuntu/servicall_audit/server/services/twilioService.ts	2026-05-01 05:23:01.419898865 -0400
+@@ -430,8 +430,10 @@
+     throw new Error("[Twilio] tenantId is required for sendWhatsAppMessage");
+   }
+ 
++  const to = params.to.startsWith("whatsapp:") ? params.to : `whatsapp:${params.to}`;
++
+   return sendSms({
+-    to: `whatsapp:${params.to}`,
++    to,
+     body: params.body,
+     tenantId: params.tenantId,
+   });
+diff -ruN '--exclude=node_modules' '--exclude=dist' '--exclude=logs' '--exclude=.env' '--exclude=uploads' '--exclude=deliverables' '--exclude=.tsbuildinfo' '--exclude=package-lock.json' '--exclude=*.log' /home/ubuntu/servicall_original_ref_1777631342/server/workflow-engine/actions/messaging/SendWhatsAppAction.ts /home/ubuntu/servicall_audit/server/workflow-engine/actions/messaging/SendWhatsAppAction.ts
+--- /home/ubuntu/servicall_original_ref_1777631342/server/workflow-engine/actions/messaging/SendWhatsAppAction.ts	2026-04-30 16:27:57.000000000 -0400
++++ /home/ubuntu/servicall_audit/server/workflow-engine/actions/messaging/SendWhatsAppAction.ts	2026-05-01 05:23:18.007844015 -0400
+@@ -60,10 +60,11 @@
+       const message = config.message ?? config.body ?? 'Message automatique';
+       const fromNumber = config.from ?? `whatsapp:${context.tenant.phoneNumber ?? ''}`;
+ 
+-      const result = await twilioService.sendWhatsApp(whatsappNumber, message);
+-      if (!result.success) {
+-        throw new Error(result.error);
+-      }
++      const messageSid = await twilioService.sendWhatsAppMessage({
++        to: whatsappNumber,
++        body: message,
++        tenantId: context.tenant.id,
++      });
+ 
+       const whatsappData: SendWhatsAppResult = {
+         to: whatsappNumber,
+@@ -75,6 +76,7 @@
+         metadata: {
+           workflow_id: context.workflow.id,
+           workflow_execution_id: context.event.id,
++          message_sid: messageSid,
+           ...(config.metadata ?? {}),
+         },
+       };

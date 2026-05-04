@@ -1,0 +1,35 @@
+/**
+ * WORKFLOW ENGINE - MAIN EXPORT
+ * Point d'entrée principal du moteur de workflows
+ */
+
+// Core Engine
+export { WorkflowEngine } from './core/WorkflowEngine';
+export { WorkflowExecutor } from './core/WorkflowExecutor';
+
+// ✅ BLOC 3 — Singleton OBLIGATOIRE pour toute utilisation applicative.
+// `new WorkflowEngine()` est interdit ailleurs dans le code.
+export { WorkflowEngineSingleton } from './core/WorkflowEngineSingleton';
+
+// Types
+export type {
+  Channel,
+  EventType,
+  AnalysisType,
+  Industry,
+  IncomingEvent,
+  ExecutionContext,
+  ActionResult,
+  ActionHandler
+} from './types';
+
+// Actions
+export * from './actions';
+
+// Templates
+export type { WorkflowTemplate, WorkflowStep } from './templates/industryTemplates';
+export { ALL_TEMPLATES, getTemplatesByIndustry, getTemplate } from './templates/industryTemplates';
+
+// Utils
+export { Logger } from './utils/Logger';
+export { ConditionEvaluator } from './utils/ConditionEvaluator';

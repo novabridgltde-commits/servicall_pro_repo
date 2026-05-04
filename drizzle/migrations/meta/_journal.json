@@ -1,0 +1,62 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1775477718764,
+      "tag": "0000_initial_complete_migration",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1775477800000,
+      "tag": "0001_add_workflow_steps",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1775477900000,
+      "tag": "0002_rls_hardening_canonical",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1748000000000,
+      "tag": "0003_add_twilio_call_sid",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1748000001000,
+      "tag": "0004_simulation_scenarios",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1748000002000,
+      "tag": "0005_orders_unique_order_number",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1748000003000,
+      "tag": "0006_add_tenant_id_to_users",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1748100000000,
+      "tag": "0007_ai_provider_config",
+      "breakpoints": true
+    }
+  ]
+}
